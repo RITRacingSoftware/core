@@ -26,7 +26,7 @@ while rlist:
     rlist, wlist, xlist = select.select([s], [], [], 0)
 
 
-def parse_response(print_response=False, timeout=0.5, mintime=0, print_data=False):
+def parse_response(print_response=False, timeout=0.5, mintime=0, print_data=False, target_id=None):
     timeout=4
     frames = []
     tstart = time.time()
@@ -36,7 +36,7 @@ def parse_response(print_response=False, timeout=0.5, mintime=0, print_data=Fals
         i = 0
         while i < len(frame):
             bus, length, ts, id = struct.unpack("<BBHI", frame[i:i+8])
-            if id & (1<<30) and bus in [1, 2, 3] and length&0x80:
+            if id & (1<<30) and bus in [1, 2, 3] and length&0x80 and (target_id is None or ((id>>18)&0x7f)==target_id):
                 packet = {"bus": bus, "id": id, "data": frame[i+8:i+8+(length&0x7f)], "fd": length>>7, "board": (id>>18)&0x7f}
                 if (packet["id"] & (1<<30)):
                     if (packet["id"] & (1<<16)):
@@ -184,17 +184,17 @@ def program(id, fname):
 def softswap(id):
     print("Soft swapping", id)
     send_command(1, id, b"\x01")
-    parse_response(True, timeout=0.5)
+    parse_response(True, timeout=0.5, target_id=id)
 
 def verify(id):
     print("Verifying", id)
     send_command(1, id, b"\x02")
-    parse_response(True)
+    parse_response(True, target_id=id)
 
 def hardswap(id):
     print("Hard swapping", id)
     send_command(1, id, b"\x03")
-    parse_response(True)
+    parse_response(True, target_id=id)
 
 def extmode(id, enable):
     if enable:
