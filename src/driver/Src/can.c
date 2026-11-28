@@ -21,6 +21,27 @@
 #include "boot.h"
 #include "timestamp.h"
 
+#include "rtt.h"
+
+#define SRAMCAN_FLS_SIZE            ( 1U * 4U)         /* Filter Standard Element Size in bytes */
+#define SRAMCAN_FLE_SIZE            ( 2U * 4U)         /* Filter Extended Element Size in bytes */
+#define SRAMCAN_RF0_SIZE            (18U * 4U)         /* RX FIFO 0 Elements Size in bytes      */
+#define SRAMCAN_RF1_SIZE            (18U * 4U)         /* RX FIFO 1 Elements Size in bytes      */
+#define SRAMCAN_TEF_SIZE            ( 2U * 4U)         /* TX Event FIFO Elements Size in bytes  */
+#define SRAMCAN_TFQ_SIZE            (18U * 4U)         /* TX FIFO/Queue Elements Size in bytes  */
+
+#define SRAMCAN_FLSSA ((uint32_t)0)                                                      /* Filter List Standard Start
+                                                                                            Address                  */
+#define SRAMCAN_FLESA ((uint32_t)(SRAMCAN_FLSSA + (SRAMCAN_FLS_NBR * SRAMCAN_FLS_SIZE))) /* Filter List Extended Start
+                                                                                            Address                  */
+#define SRAMCAN_RF0SA ((uint32_t)(SRAMCAN_FLESA + (SRAMCAN_FLE_NBR * SRAMCAN_FLE_SIZE))) /* Rx FIFO 0 Start Address  */
+#define SRAMCAN_RF1SA ((uint32_t)(SRAMCAN_RF0SA + (SRAMCAN_RF0_NBR * SRAMCAN_RF0_SIZE))) /* Rx FIFO 1 Start Address  */
+#define SRAMCAN_TEFSA ((uint32_t)(SRAMCAN_RF1SA + (SRAMCAN_RF1_NBR * SRAMCAN_RF1_SIZE))) /* Tx Event FIFO Start
+                                                                                            Address */
+#define SRAMCAN_TFQSA ((uint32_t)(SRAMCAN_TEFSA + (SRAMCAN_TEF_NBR * SRAMCAN_TEF_SIZE))) /* Tx FIFO/Queue Start
+                                                                                            Address                  */
+#define SRAMCAN_SIZE  ((uint32_t)(SRAMCAN_TFQSA + (SRAMCAN_TFQ_NBR * SRAMCAN_TFQ_SIZE))) /* Message RAM size         */
+
 static core_CAN_module_t can1;
 static core_CAN_module_t can2;
 static core_CAN_module_t can3;
@@ -39,6 +60,7 @@ static bool CAN_clock_set_params(FDCAN_HandleTypeDef *hfdcan, uint32_t baudrate)
 // can_temp must be aligned because the lowest 8 bytes must be interpreted as
 // a core_CAN_head_t struct when message buffers are enabled.
 static uint8_t __attribute__((aligned(4))) can_temp[72];
+static uint8_t message_marker = 0;
 
 #if (defined(CORE_CAN_USE_MSGBUF)) && (CORE_CAN_USE_MSGBUF != 0)
 #if (CORE_CAN_MSGBUF1_SIZE > 0)
@@ -67,6 +89,15 @@ static uint32_t msgbuf3_msb;
 #define CORE_CAN_MSGBUF_BY_NUM(n) CAT3(msgbuf, n, )
 #define CORE_CAN_MSGBUF_SIZE_BY_NUM(n) CAT3(CORE_CAN_MSGBUF, n, _SIZE)
 #define CORE_CAN_MSGBUF_MSB_BY_NUM(n) CAT3(msgbuf, n, _msb)
+
+#define initialize_msgbuf(n) do { \
+        if ((n > 0) && (CORE_CAN_MSGBUF_HANDLE_BY_NUM(n) == NULL)) { \
+            CORE_CAN_MSGBUF_HANDLE_BY_NUM(n) = xMessageBufferCreateStatic( \
+                    CORE_CAN_MSGBUF_SIZE_BY_NUM(n), \
+                    CORE_CAN_MSGBUF_STORAGE_BY_NUM(n), \
+                    &(CORE_CAN_MSGBUF_BY_NUM(n)) \
+            ); \
+        } } while(0)
 
 core_CAN_module_t *core_CAN_convert(FDCAN_GlobalTypeDef *can) {
     if (can == FDCAN1) return &can1;
@@ -114,15 +145,14 @@ bool core_CAN_init(FDCAN_GlobalTypeDef *can, uint32_t baudrate)
 #if (defined(CORE_CAN_USE_MSGBUF)) && (CORE_CAN_USE_MSGBUF != 0)
         // Initialize the message buffer associated with FDCAN1 if it has not
         // already been initialized by a previous FDCAN init.
-        if (CORE_CAN_MSGBUF_HANDLE_BY_NUM(CORE_FDCAN1_MSGBUF) == NULL) {
-            CORE_CAN_MSGBUF_HANDLE_BY_NUM(CORE_FDCAN1_MSGBUF) = xMessageBufferCreateStatic(
-                    CORE_CAN_MSGBUF_SIZE_BY_NUM(CORE_FDCAN1_MSGBUF), 
-                    CORE_CAN_MSGBUF_STORAGE_BY_NUM(CORE_FDCAN1_MSGBUF),
-                    &(CORE_CAN_MSGBUF_BY_NUM(CORE_FDCAN1_MSGBUF))
-            );
-        }
+        initialize_msgbuf(CORE_FDCAN1_MSGBUF);
         p_can->msgbuf = CORE_CAN_MSGBUF_HANDLE_BY_NUM(CORE_FDCAN1_MSGBUF);
         p_can->timestamp_msb = &CORE_CAN_MSGBUF_MSB_BY_NUM(CORE_FDCAN1_MSGBUF);
+#if (defined(CORE_FDCAN1_ECHO_MSGBUF) && (CORE_FDCAN1_ECHO_MSGBUF != 0))
+        initialize_msgbuf(CORE_FDCAN1_ECHO_MSGBUF);
+        p_can->echo_msgbuf = CORE_CAN_MSGBUF_HANDLE_BY_NUM(CORE_FDCAN1_ECHO_MSGBUF);
+        p_can->echo_timestamp_msb = &CORE_CAN_MSGBUF_MSB_BY_NUM(CORE_FDCAN1_ECHO_MSGBUF);
+#endif
 #endif
     }
     else if (can == FDCAN2)
@@ -148,15 +178,14 @@ bool core_CAN_init(FDCAN_GlobalTypeDef *can, uint32_t baudrate)
 #if (defined(CORE_CAN_USE_MSGBUF)) && (CORE_CAN_USE_MSGBUF != 0)
         // Initialize the message buffer associated with FDCAN2 if it has not
         // already been initialized by a previous FDCAN init.
-        if (CORE_CAN_MSGBUF_HANDLE_BY_NUM(CORE_FDCAN2_MSGBUF) == NULL) {
-            CORE_CAN_MSGBUF_HANDLE_BY_NUM(CORE_FDCAN2_MSGBUF) = xMessageBufferCreateStatic(
-                    CORE_CAN_MSGBUF_SIZE_BY_NUM(CORE_FDCAN2_MSGBUF), 
-                    CORE_CAN_MSGBUF_STORAGE_BY_NUM(CORE_FDCAN2_MSGBUF),
-                    &(CORE_CAN_MSGBUF_BY_NUM(CORE_FDCAN2_MSGBUF))
-            );
-        }
+        initialize_msgbuf(CORE_FDCAN2_MSGBUF);
         p_can->msgbuf = CORE_CAN_MSGBUF_HANDLE_BY_NUM(CORE_FDCAN2_MSGBUF);
         p_can->timestamp_msb = &CORE_CAN_MSGBUF_MSB_BY_NUM(CORE_FDCAN2_MSGBUF);
+#if (defined(CORE_FDCAN2_ECHO_MSGBUF) && (CORE_FDCAN2_ECHO_MSGBUF != 0))
+        initialize_msgbuf(CORE_FDCAN2_ECHO_MSGBUF);
+        p_can->echo_msgbuf = CORE_CAN_MSGBUF_HANDLE_BY_NUM(CORE_FDCAN2_ECHO_MSGBUF);
+        p_can->echo_timestamp_msb = &CORE_CAN_MSGBUF_MSB_BY_NUM(CORE_FDCAN2_ECHO_MSGBUF);
+#endif
 #endif
     }
     else if (can == FDCAN3)
@@ -182,15 +211,14 @@ bool core_CAN_init(FDCAN_GlobalTypeDef *can, uint32_t baudrate)
 #if (defined(CORE_CAN_USE_MSGBUF)) && (CORE_CAN_USE_MSGBUF != 0)
         // Initialize the message buffer associated with FDCAN3 if it has not
         // already been initialized by a previous FDCAN init.
-        if (CORE_CAN_MSGBUF_HANDLE_BY_NUM(CORE_FDCAN3_MSGBUF) == NULL) {
-            CORE_CAN_MSGBUF_HANDLE_BY_NUM(CORE_FDCAN3_MSGBUF) = xMessageBufferCreateStatic(
-                    CORE_CAN_MSGBUF_SIZE_BY_NUM(CORE_FDCAN3_MSGBUF), 
-                    CORE_CAN_MSGBUF_STORAGE_BY_NUM(CORE_FDCAN3_MSGBUF),
-                    &(CORE_CAN_MSGBUF_BY_NUM(CORE_FDCAN3_MSGBUF))
-            );
-        }
+        initialize_msgbuf(CORE_FDCAN3_MSGBUF);
         p_can->msgbuf = CORE_CAN_MSGBUF_HANDLE_BY_NUM(CORE_FDCAN3_MSGBUF);
         p_can->timestamp_msb = &CORE_CAN_MSGBUF_MSB_BY_NUM(CORE_FDCAN3_MSGBUF);
+#if (defined(CORE_FDCAN3_ECHO_MSGBUF) && (CORE_FDCAN3_ECHO_MSGBUF != 0))
+        initialize_msgbuf(CORE_FDCAN3_ECHO_MSGBUF);
+        p_can->echo_msgbuf = CORE_CAN_MSGBUF_HANDLE_BY_NUM(CORE_FDCAN3_ECHO_MSGBUF);
+        p_can->echo_timestamp_msb = &CORE_CAN_MSGBUF_MSB_BY_NUM(CORE_FDCAN3_ECHO_MSGBUF);
+#endif
 #endif
     }
     else return false;
@@ -235,12 +263,17 @@ bool core_CAN_init(FDCAN_GlobalTypeDef *can, uint32_t baudrate)
     }
 
     // Configure interrupts and set notifications for CAN bus
-    if (HAL_FDCAN_ConfigInterruptLines(&(p_can->hfdcan), FDCAN_IT_GROUP_RX_FIFO0 | FDCAN_IT_GROUP_SMSG | FDCAN_IT_GROUP_PROTOCOL_ERROR, FDCAN_INTERRUPT_LINE0)) return false;
+    if (HAL_FDCAN_ConfigInterruptLines(&(p_can->hfdcan), FDCAN_IT_GROUP_RX_FIFO0 | FDCAN_IT_GROUP_SMSG | FDCAN_IT_GROUP_PROTOCOL_ERROR | FDCAN_IT_GROUP_TX_FIFO_ERROR, FDCAN_INTERRUPT_LINE0)) return false;
     if (HAL_FDCAN_ActivateNotification(&(p_can->hfdcan), FDCAN_IT_RX_FIFO0_NEW_MESSAGE, 0) != HAL_OK) return false;
     if (HAL_FDCAN_ActivateNotification(&(p_can->hfdcan), FDCAN_IT_TX_COMPLETE, FDCAN_TX_BUFFER0 | FDCAN_TX_BUFFER1 | FDCAN_TX_BUFFER2) != HAL_OK) return false;
     if (HAL_FDCAN_ActivateNotification(&(p_can->hfdcan), FDCAN_IT_ARB_PROTOCOL_ERROR, 0) != HAL_OK) return false;
     if (HAL_FDCAN_ActivateNotification(&(p_can->hfdcan), FDCAN_IT_DATA_PROTOCOL_ERROR, 0) != HAL_OK) return false;
     if (HAL_FDCAN_ActivateNotification(&(p_can->hfdcan), FDCAN_IT_BUS_OFF, 0) != HAL_OK) return false;
+#if (defined(CORE_CAN_USE_MSGBUF)) && (CORE_CAN_USE_MSGBUF != 0)
+    if (p_can->echo_msgbuf) {
+        if (HAL_FDCAN_ActivateNotification(&(p_can->hfdcan), FDCAN_IT_TX_EVT_FIFO_NEW_DATA, 0) != HAL_OK) return false;
+    }
+#endif
     //if (HAL_FDCAN_ActivateNotification(&(p_can->hfdcan), FDCAN_IT_TX_ABORT_COMPLETE, FDCAN_TX_BUFFER0 | FDCAN_TX_BUFFER1 | FDCAN_TX_BUFFER2) != HAL_OK) return false;
 
     size_t msgsize = (p_can->use_fd ? sizeof(CanExtendedMessage_s) : sizeof(CanMessage_s));
@@ -341,7 +374,7 @@ bool core_CAN_send_message(FDCAN_GlobalTypeDef *can, uint32_t id, uint8_t dlc, u
     header.BitRateSwitch = FDCAN_BRS_OFF;
     header.FDFormat = FDCAN_CLASSIC_CAN;
     header.TxEventFifoControl = FDCAN_STORE_TX_EVENTS;
-    header.MessageMarker = 0;
+    header.MessageMarker = message_marker++;
 
 #if (!defined(CORE_CAN_BUS_OFF_BLOCK)) || (CORE_CAN_BUS_OFF_BLOCK == 1)
     while ((can->PSR & (0x3 << 3)) != (0x01 << 3));
@@ -350,7 +383,9 @@ bool core_CAN_send_message(FDCAN_GlobalTypeDef *can, uint32_t id, uint8_t dlc, u
     if (!(can->PSR & FDCAN_PSR_BO))
 #endif
     err = HAL_FDCAN_AddMessageToTxFifoQ(&(p_can->hfdcan), &header, (uint8_t*) &data);
-    if (err != HAL_OK) core_CAN_errors.tx_lost++;
+    if (err != HAL_OK) {
+        core_CAN_errors.tx_lost++;
+    }
     return err == HAL_OK;
 }
 
@@ -370,7 +405,7 @@ bool core_CAN_send_fd_message(FDCAN_GlobalTypeDef *can, uint32_t id, uint8_t dlc
     header.BitRateSwitch = FDCAN_BRS_OFF;
     header.FDFormat = FDCAN_FD_CAN;
     header.TxEventFifoControl = FDCAN_STORE_TX_EVENTS;
-    header.MessageMarker = 0;
+    header.MessageMarker = message_marker++;
 #if (!defined(CORE_CAN_BUS_OFF_BLOCK)) || (CORE_CAN_BUS_OFF_BLOCK == 1)
     while ((can->PSR & (0x3 << 3)) != (0x01 << 3));
 #else
@@ -483,8 +518,14 @@ static void rx_handler(FDCAN_GlobalTypeDef *can)
         // Clear interrupt flag
         p_can->hfdcan.Instance->IR = FDCAN_IR_TC;
 #if (CORE_CAN_DISABLE_SEMAPHORE != 1) || (CORE_CAN_DISABLE_TX_QUEUE != 1)
-        xSemaphoreGiveFromISR(p_can->can_tx_semaphore, &xHigherPriorityTaskWoken);
-        portYIELD_FROM_ISR(xHigherPriorityTaskWoken);
+        // When producing echos make sure that the echo has been handled
+        // before giving the semaphore, so that the element in the TX transmit
+        // queue is not overwritten with a new message. The order of the TC
+        // and TEFN interrupts pertaining to a particular message is not defined
+        if (!(p_can->echo_msgbuf)) {
+            xSemaphoreGiveFromISR(p_can->can_tx_semaphore, &xHigherPriorityTaskWoken);
+            portYIELD_FROM_ISR(xHigherPriorityTaskWoken);
+        }
 #endif
     }
     // Error occurred, give the semaphore so the transmitting task does not
@@ -509,6 +550,43 @@ static void rx_handler(FDCAN_GlobalTypeDef *can)
         p_can->hfdcan.Instance->CCCR &= ~FDCAN_CCCR_INIT;
         core_CAN_errors.bus_off++;
     }
+#if (defined(CORE_CAN_USE_MSGBUF)) && (CORE_CAN_USE_MSGBUF != 0)
+    else if (p_can->hfdcan.Instance->IR & FDCAN_IR_TEFN) {
+        uint32_t GetIndex, h1, h2;
+        uint32_t *ram_addr;
+        p_can->hfdcan.Instance->IR = FDCAN_IR_TEFN;
+        while ((can->TXEFS & FDCAN_TXEFS_EFFL) > 0) {
+            GetIndex = ((can->TXEFS & FDCAN_TXEFS_EFGI) >> FDCAN_TXEFS_EFGI_Pos);
+            ram_addr = (uint32_t *)(p_can->hfdcan.msgRam.TxEventFIFOSA + (GetIndex * SRAMCAN_TEF_SIZE));
+            h1 = ram_addr[0];     // Message ID
+            h2 = ram_addr[1];     // Message marker, flags, DLC, and timestamp
+            can->TXEFA = GetIndex;
+            for (int i=0; i < 3; i++) {
+                ram_addr = (uint32_t *)(p_can->hfdcan.msgRam.TxFIFOQSA + (i * SRAMCAN_TFQ_SIZE));
+                //rprintf("check %08x %08x\n", ram_addr[0], ram_addr[1]);
+                if (((ram_addr[0] & 0x5FFFFFFF) == (h1 & 0x5FFFFFFF)) && ((ram_addr[1] & 0xff000000) == (h2 & 0xff000000))) {
+                    //rprintf("echo %08x\n", ram_addr[3]);
+                    // Found message in TX buffer matching received echo
+                    uint32_t len = core_CAN_dlc_lookup[(h2 >> 16) & 0x0000000f];
+                    // Populate bus, length, and FD fields
+                    ((uint32_t*)(can_temp))[0] = ((h2 & 0x00200000) >> 6) | (len << 8) | ((((uint32_t)can - (uint32_t)FDCAN1)>>10) + 1);
+                    // Need to adjust standard IDs since the hardware stored the ID in the upper 11 bits but the
+                    // CAN stream is expecting all values to be LSB-justified
+                    ((uint32_t*)(can_temp))[1] = (h1 & 0x40000000 ? h1 : ((h1 & 0xE0000000) | ((h1 & 0x1FFFFFFF) >> 18)));
+                    for (int j=0; j < 16; j++) {
+                        ((uint32_t*)(can_temp))[j+2] = ram_addr[j+2];
+                    }
+                    xHigherPriorityTaskWoken |= core_CAN_msgbuf_insert_ts(p_can, can_temp, 8+len, h2 & 0x0000ffff);
+                    break;
+                }
+            }
+        }
+#if (CORE_CAN_DISABLE_SEMAPHORE != 1) || (CORE_CAN_DISABLE_TX_QUEUE != 1)
+        xSemaphoreGiveFromISR(p_can->can_tx_semaphore, &xHigherPriorityTaskWoken);
+        portYIELD_FROM_ISR(xHigherPriorityTaskWoken);
+#endif
+    }
+#endif
 }
 
 #if ((CORE_CAN_USE_MSGBUF != 1) && (CORE_CAN_DISABLE_RX_QUEUE != 1)) || defined(DOXYGEN)

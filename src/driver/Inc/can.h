@@ -107,6 +107,7 @@ typedef struct core_CAN_module_s {
 #endif
 #if CORE_CAN_USE_MSGBUF != 0
     MessageBufferHandle_t msgbuf;       /**< @brief Handle for FreeRTOS RX message buffer **/
+    MessageBufferHandle_t echo_msgbuf;  /**< @brief Handle for FreeRTOS RX message buffer **/
 #endif
 #if CORE_CAN_DISABLE_SEMAPHORE != 1
     SemaphoreHandle_t can_tx_semaphore; /**< @brief TX semaphore, taken when a message is added
@@ -115,6 +116,8 @@ typedef struct core_CAN_module_s {
 #endif
     uint32_t *timestamp_msb;            /**< @brief Most significant bits of the timestamp for
                                                     the most recently received packet. **/
+    uint32_t *echo_timestamp_msb;       /**< @brief Most significant bits of the timestamp for
+                                                    the most recently received echo packet. **/
     uint8_t fdcan_num_standard_filters;
     uint8_t fdcan_num_extended_filters;
     uint8_t autort;
